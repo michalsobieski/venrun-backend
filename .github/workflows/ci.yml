@@ -1,0 +1,35 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check app tests
+      - run: pytest tests -q --ignore=tests/integration
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: ghcr.io/zachasme/h3-pg:16-3.4-4.1
+        env:
+          POSTGRES_USER: territory
+          POSTGRES_PASSWORD: territory
+          POSTGRES_DB: territory
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U territory" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      TERRITORY_DATABASE_URL: postgresql://territory:territory@localhost:5432/territory
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements-dev.txt
+      - run: python db/migrate.py
+      - run: pytest tests/integration -q

@@ -1,0 +1,30 @@
+# Local dev stack. `docker compose up -d db`, then run migrations + API.
+services:
+  db:
+    # postgis + h3-pg preinstalled; if this image is unavailable on your
+    # arch, see README "Database extensions" for the build-your-own path.
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: territory
+      POSTGRES_PASSWORD: territory
+      POSTGRES_DB: territory
+    ports: ["5432:5432"]
+    volumes: [dbdata:/var/lib/postgresql/data]
+
+  api:
+    build: .
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8080
+    environment:
+      TERRITORY_DATABASE_URL: postgresql://territory:territory@db:5432/territory
+    ports: ["8080:8080"]
+    depends_on: [db]
+
+  worker:
+    build: .
+    command: python -m app.worker.main
+    environment:
+      TERRITORY_DATABASE_URL: postgresql://territory:territory@db:5432/territory
+    depends_on: [db]
+
+volumes:
+  dbdata:
