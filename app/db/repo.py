@@ -240,3 +240,24 @@ async def tile_mvt(z: int, x: int, y: int) -> bytes:
         z, x, y,
     )
     return bytes(row["tile"]) if row and row["tile"] else b""
+
+
+# ---------------------------------------------------------------- map cells (JSON, dev/mobile)
+
+async def get_map_cells(cell_ids: list[int]) -> list[asyncpg.Record]:
+    """Live ownership rows for the given H3 cells. JSON-map companion to
+    tile_mvt() that needs no h3-pg — boundary geometry is computed in
+    Python by the route. Expired-but-not-yet-decayed rows are excluded,
+    matching resolve_claim()'s 'expired == unclaimed' rule."""
+    if not cell_ids:
+        return []
+    pool = await get_pool()
+    return await pool.fetch(
+        """
+        SELECT cell_id, owner_id, hardness, expires_at
+        FROM cell_ownership
+        WHERE cell_id = ANY($1::bigint[])
+          AND expires_at > now()
+        """,
+        cell_ids,
+    )

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
+import h3
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
@@ -18,6 +19,16 @@ from app.db import repo
 from app.worker.queue import QUEUE
 
 app = FastAPI(title="Territory Runner API", version="1.0")
+
+# Viewport cap for /v1/map/cells: ~a few km^2 at res 10. Beyond this the
+# client is told to zoom in rather than the server melting a huge array.
+MAP_CELLS_MAX = 30_000
+
+# Pad the requested bbox by roughly one res-10 cell (~66 m edge) so cells
+# whose centroids sit just outside the viewport — but whose hexes visibly
+# overlap it — are still returned. Also fixes the extreme-zoom case where
+# a tiny bbox contains zero centroids yet clearly shows cells.
+MAP_BBOX_PAD_DEG = 0.0015
 
 
 # --------------------------------------------------------------- auth seam
@@ -91,6 +102,54 @@ async def map_tile(z: int, x: int, y: int):
         raise HTTPException(400, "zoom out of range")
     tile = await repo.tile_mvt(z, x, y)
     return Response(content=tile, media_type="application/vnd.mapbox-vector-tile")
+
+
+@app.get("/v1/map/cells")
+async def map_cells(
+    min_lat: float,
+    min_lon: float,
+    max_lat: float,
+    max_lon: float,
+    player_id: UUID = Depends(current_player),  # auth gate only; map is global
+):
+    """Viewport ownership as JSON — the iOS map's data source. Companion to
+    the MVT tiles that needs no h3-pg: bbox -> polygon_to_cells (Python h3,
+    already a dep for hexify) -> primary-key lookup -> boundaries computed
+    here. Fine at dogfood scale; tiles+CDN remain the at-scale path."""
+    if not (min_lat < max_lat and min_lon < max_lon):
+        raise HTTPException(400, "bad bbox")
+
+    lat0 = max(-90.0, min_lat - MAP_BBOX_PAD_DEG)
+    lat1 = min(90.0, max_lat + MAP_BBOX_PAD_DEG)
+    lon0 = max(-180.0, min_lon - MAP_BBOX_PAD_DEG)
+    lon1 = min(180.0, max_lon + MAP_BBOX_PAD_DEG)
+
+    bbox = h3.LatLngPoly(
+        [(lat0, lon0), (lat0, lon1), (lat1, lon1), (lat1, lon0)]
+    )
+    cell_strs = h3.polygon_to_cells(bbox, 10)
+    if len(cell_strs) > MAP_CELLS_MAX:
+        return {"cells": [], "zoom_in": True}
+
+    rows = await repo.get_map_cells([h3.str_to_int(c) for c in cell_strs])
+
+    return {
+        "cells": [
+            {
+                "h3": h3.int_to_str(r["cell_id"]),
+                "owner_id": str(r["owner_id"]),
+                "hardness": r["hardness"],
+                "expires_at": r["expires_at"].isoformat(),
+                # h3 returns ((lat, lng), ...) — the shape the client eats
+                "boundary": [
+                    [lat, lng]
+                    for lat, lng in h3.cell_to_boundary(h3.int_to_str(r["cell_id"]))
+                ],
+            }
+            for r in rows
+        ],
+        "zoom_in": False,
+    }
 
 
 @app.get("/v1/players/me/summary")
